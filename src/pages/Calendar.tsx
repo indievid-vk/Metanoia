@@ -7,7 +7,8 @@ import {
   fetchReadingsFromRefs,
   extractRefsFromDayTexts,
   fetchOrthocalDayInfo,
-  fetchPravoslavieTodayData
+  fetchPravoslavieTodayData,
+  translateOrthocalFastingDesc
 } from '../utils/bollsBible';
 import { 
   getReminderSettings, 
@@ -44,6 +45,22 @@ type AzbykaResponse = {
     voice: number;
   };
   _isFallback?: boolean;
+  _source?: 'azbyka' | 'partial' | 'fallback';
+};
+
+const countReadingCards = (html: string | null | undefined): number => {
+  if (!html) return 0;
+  const matches = html.match(/bg-\[#fdfbf6\]/g);
+  return matches ? matches.length : 0;
+};
+
+const ensureRussianFastingDesc = (desc: string | null | undefined): string | null => {
+  if (!desc) return null;
+  if (/[a-z]/i.test(desc) && !/[а-яё]/i.test(desc)) {
+    const translated = translateOrthocalFastingDesc(desc);
+    return translated || null;
+  }
+  return desc;
 };
 
 const safeLocalStorageSet = (key: string, value: string) => {
@@ -367,24 +384,33 @@ const getFallbackBibleReadingsHTML = (date: Date): string => {
   return liturgical.fullHtml;
 };
 
-const PROXIES = [
-  (url: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-  (url: string) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
-  (url: string) => `https://corsproxy.org/?url=${encodeURIComponent(url)}`
+type ProxyCandidate = {
+  buildUrl: (url: string) => string;
+  unwrapJsonContents?: boolean;
+};
+
+const PROXIES: ProxyCandidate[] = [
+  { buildUrl: (url: string) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}` },
+  { buildUrl: (url: string) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`, unwrapJsonContents: true },
+  { buildUrl: (url: string) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}` }
 ];
 
 const fetchWithProxyFallback = async (originalUrl: string): Promise<string> => {
   const expectsJson = originalUrl.endsWith('.json');
 
-  const tryFetchCandidate = async (candidateUrl: string, timeoutMs: number): Promise<string> => {
+  const tryFetchCandidate = async (candidate: ProxyCandidate, timeoutMs: number): Promise<string> => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(candidateUrl, { signal: controller.signal });
+      const res = await fetch(candidate.buildUrl(originalUrl), { signal: controller.signal });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
-      const text = await res.text();
+      let text = await res.text();
+      if (candidate.unwrapJsonContents) {
+        const wrapper = JSON.parse(text);
+        text = typeof wrapper?.contents === 'string' ? wrapper.contents : '';
+      }
       const trimmed = text ? text.trim() : '';
       if (
         trimmed.length <= 100 ||
@@ -406,9 +432,9 @@ const fetchWithProxyFallback = async (originalUrl: string): Promise<string> => {
   };
 
   try {
-    // Race proxy candidates with a 6.5s timeout (allorigins takes ~3.2s when cold)
+    // Allow 8.5s on mobile cellular/VPN connections so Azbyka full JSON succeeds reliably
     return await Promise.any(
-      PROXIES.map(getProxyUrl => tryFetchCandidate(getProxyUrl(originalUrl), 6500))
+      PROXIES.map(candidate => tryFetchCandidate(candidate, 8500))
     );
   } catch {
     throw new Error('Все доступные CORS-прокси вернули ошибку или недоступны.');
@@ -434,7 +460,8 @@ export default function Calendar() {
             k.startsWith('ortho_cal_v3_') ||
             k.startsWith('ortho_cal_v4_') ||
             k.startsWith('ortho_cal_v5_') ||
-            k.startsWith('ortho_cal_v6_'))
+            k.startsWith('ortho_cal_v6_') ||
+            k.startsWith('ortho_cal_v7_'))
         ) {
           localStorage.removeItem(k);
           i--;
@@ -587,26 +614,30 @@ export default function Calendar() {
       const day = String(currentDate.getDate()).padStart(2, '0');
       const dateStr = `${year}-${month}-${day}`;
       
-      const cacheKeyDay = `ortho_cal_v7_day_${dateStr}`;
-      const cacheKeyBible = `ortho_cal_v7_bible_${dateStr}`;
+      const cacheKeyDay = `ortho_cal_v8_day_${dateStr}`;
+      const cacheKeyBible = `ortho_cal_v8_bible_${dateStr}`;
 
       const cachedDay = localStorage.getItem(cacheKeyDay);
       const cachedBible = localStorage.getItem(cacheKeyBible);
 
       let isDayLoaded = false;
       let isBibleLoaded = false;
-      let currentDayData: any = null;
+      let currentDayData: AzbykaResponse | null = null;
+      let initialBibleCardCount = 0;
 
       // 1. Try loading calendar data from cache
       if (cachedDay) {
         try {
-          const parsed = JSON.parse(cachedDay);
+          const parsed: AzbykaResponse = JSON.parse(cachedDay);
+          if (parsed?.fasting) {
+            parsed.fasting.description = ensureRussianFastingDesc(parsed.fasting.description);
+          }
           setData(parsed);
           currentDayData = parsed;
           setLoading(false);
           setError(null);
-          // Only treat as fully loaded if it was a real server response, not a temporary fallback
-          if (!parsed._isFallback) {
+          // Only skip network refresh if we already have the complete Azbyka day record
+          if (!parsed._isFallback && parsed._source === 'azbyka') {
             isDayLoaded = true;
           }
         } catch (e) {
@@ -623,35 +654,36 @@ export default function Calendar() {
             setBibleContent(parsedBible.html);
             setBibleLoading(false);
             setBibleError(null);
-            if (!parsedBible._isFallback) {
+            initialBibleCardCount = countReadingCards(parsedBible.html);
+            if (!parsedBible._isFallback && parsedBible._source === 'azbyka') {
               isBibleLoaded = true;
             }
           } else if (typeof cachedBible === 'string' && !cachedBible.startsWith('{')) {
             setBibleContent(cachedBible);
             setBibleLoading(false);
             setBibleError(null);
-            isBibleLoaded = true;
+            initialBibleCardCount = countReadingCards(cachedBible);
           }
         } catch {
           setBibleContent(cachedBible);
           setBibleLoading(false);
           setBibleError(null);
-          isBibleLoaded = true;
+          initialBibleCardCount = countReadingCards(cachedBible);
         }
       }
 
-      // If both blocks were perfectly restored from real non-fallback cache, no network hit needed
+      // If both blocks were restored from complete Azbyka cache, no network hit needed
       if (isDayLoaded && isBibleLoaded) {
         setIsOfflineMode(false);
         return;
       }
 
-      // Initialize missing states for network fetch
-      if (!isDayLoaded) {
+      // Initialize missing states for network fetch (keep cached partial content visible while upgrading!)
+      if (!currentDayData) {
         setLoading(true);
         setError(null);
       }
-      if (!isBibleLoaded) {
+      if (initialBibleCardCount === 0) {
         setBibleLoading(true);
         setBibleError(null);
         setBibleContent(null);
@@ -735,10 +767,29 @@ export default function Calendar() {
         return readingBlocks.join('');
       };
 
-      const fetchCalendarDayForDate = async (targetDateStr: string, targetDateObj: Date): Promise<any> => {
+      const fetchAzbykaDayViaProxy = async (targetDateStr: string): Promise<AzbykaResponse> => {
+        const calendarHtml = await fetchWithProxyFallback(`https://azbyka.ru/days/api/day/${targetDateStr}.json`);
+        const json: AzbykaResponse = JSON.parse(calendarHtml);
+        if (!json || typeof json !== 'object') {
+          throw new Error("Неверный формат ответа Азбуки.");
+        }
+        if (json.fasting) {
+          json.fasting.description = ensureRussianFastingDesc(json.fasting.description);
+        }
+        json._isFallback = false;
+        json._source = 'azbyka';
+        return json;
+      };
+
+      const fetchCalendarDayForDate = async (
+        targetDateStr: string,
+        targetDateObj: Date,
+        onAzbykaUpgrade?: (fullAzbyka: AzbykaResponse) => void
+      ): Promise<AzbykaResponse> => {
+        // 1. Try our Express backend proxy (/api/calendar) first with cellular/VPN-friendly 7s timeout
         try {
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 3500);
+          const timeoutId = setTimeout(() => controller.abort(), 7000);
           const res = await fetch(`/api/calendar?date=${targetDateStr}`, { signal: controller.signal });
           clearTimeout(timeoutId);
 
@@ -753,14 +804,20 @@ export default function Calendar() {
           if (textResult.includes("<!DOCTYPE html") || textResult.includes("<html")) {
             throw new Error("Запрос API вернул HTML-страницу.");
           }
-          const json = JSON.parse(textResult);
+          const json: AzbykaResponse = JSON.parse(textResult);
           if (!json || typeof json !== 'object') {
             throw new Error("Неверный формат ответа.");
           }
+          if (json.fasting) {
+            json.fasting.description = ensureRussianFastingDesc(json.fasting.description);
+          }
           json._isFallback = false;
+          json._source = 'azbyka';
           return json;
         } catch {
-          // Direct CORS APIs (orthocal.info + script.pravoslavie.ru) respond in ~250ms in standalone/static PWAs!
+          // 2. Standalone/static PWA path: fire full Azbyka proxy IN PARALLEL with fast CORS sources (Pravoslavie + Orthocal)
+          const azbykaProxyPromise = fetchAzbykaDayViaProxy(targetDateStr).catch(() => null);
+
           const [orthocalInfo, pravoslavieToday] = await Promise.all([
             fetchOrthocalDayInfo(targetDateObj).catch(() => null),
             fetchPravoslavieTodayData(targetDateObj).catch(() => null)
@@ -786,6 +843,12 @@ export default function Calendar() {
                   ? [{ text: orthocalInfo.summaryHtml, refs: combinedRefs }]
                   : baseData.texts;
 
+            const mergedDescription = ensureRussianFastingDesc(
+              pravoslavieToday?.fasting?.description ||
+              orthocalInfo?.fastingDesc ||
+              baseData.fasting.description
+            );
+
             const mergedJson: AzbykaResponse = {
               saints:
                 pravoslavieToday?.saints && pravoslavieToday.saints.length > 0
@@ -794,9 +857,7 @@ export default function Calendar() {
               holidays:
                 pravoslavieToday?.holidays && pravoslavieToday.holidays.length > 0
                   ? pravoslavieToday.holidays
-                  : orthocalInfo?.titles && orthocalInfo.titles.length > 0 && baseData.holidays.length === 0
-                    ? baseData.holidays
-                    : baseData.holidays,
+                  : baseData.holidays,
               texts: combinedTexts,
               ikons:
                 pravoslavieToday?.ikons && pravoslavieToday.ikons.length > 0
@@ -811,33 +872,43 @@ export default function Calendar() {
                     : baseData.fasting.type,
                 round_week: pravoslavieToday?.fasting?.round_week || baseData.fasting.round_week,
                 fasting: pravoslavieToday?.fasting?.fasting || baseData.fasting.fasting,
-                description:
-                  pravoslavieToday?.fasting?.description ||
-                  orthocalInfo?.fastingDesc ||
-                  baseData.fasting.description,
+                description: mergedDescription,
                 voice: orthocalInfo?.voice || baseData.fasting.voice
               },
-              _isFallback: false
+              _isFallback: false,
+              _source: 'partial'
             };
+
+            // Keep waiting for full Azbyka JSON in background to upgrade partial (3-5 readings) to full (all 9+ readings)!
+            if (onAzbykaUpgrade) {
+              azbykaProxyPromise.then((fullAzbyka) => {
+                if (fullAzbyka) {
+                  onAzbykaUpgrade(fullAzbyka);
+                }
+              });
+            } else {
+              // For background prefetch, wait for Azbyka so cache gets the complete record
+              const fullAzbyka = await azbykaProxyPromise;
+              if (fullAzbyka) return fullAzbyka;
+            }
 
             return mergedJson;
           }
 
-          try {
-            const calendarHtml = await fetchWithProxyFallback(`https://azbyka.ru/days/api/day/${targetDateStr}.json`);
-            const json = JSON.parse(calendarHtml);
-            json._isFallback = false;
-            return json;
-          } catch {
-            baseData._isFallback = true;
-            return baseData;
+          const fullAzbyka = await azbykaProxyPromise;
+          if (fullAzbyka) {
+            return fullAzbyka;
           }
+
+          baseData._isFallback = true;
+          baseData._source = 'fallback';
+          return baseData;
         }
       };
 
       const fetchServerBibleCards = async (targetDateStr: string, isTodayFlag: boolean): Promise<string> => {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(() => controller.abort(), 8000);
         try {
           const res = await fetch(`/api/bible?date=${targetDateStr}&today=${isTodayFlag ? 'true' : 'false'}`, {
             signal: controller.signal
@@ -866,10 +937,65 @@ export default function Calendar() {
           currentDate.getMonth() === today.getMonth() &&
           currentDate.getFullYear() === today.getFullYear();
 
-        // Start Day Metadata and Bible Readings IN PARALLEL at millisecond 0 (no sequential waterfall!)
-        const dayPromise: Promise<any> = isDayLoaded
+        let bestBibleCardCount = initialBibleCardCount;
+        let bestBibleIsComplete = isBibleLoaded;
+
+        const applyBibleCardsIfBetter = (
+          cardsHtml: string,
+          source: 'azbyka' | 'partial' | 'fallback'
+        ) => {
+          if (!cardsHtml || cardsHtml.trim().length <= 100) return false;
+          const cardCount = countReadingCards(cardsHtml);
+          const isComplete = source === 'azbyka';
+
+          // Never let a partial/smaller set downgrade a complete Azbyka set!
+          if (bestBibleIsComplete && !isComplete) return false;
+          if (!isComplete && cardCount <= bestBibleCardCount && bestBibleCardCount > 0) return false;
+          if (isComplete && bestBibleIsComplete && cardCount < bestBibleCardCount) return false;
+
+          bestBibleCardCount = Math.max(bestBibleCardCount, cardCount);
+          if (isComplete) bestBibleIsComplete = true;
+
+          if (!cancelled) {
+            setBibleContent(cardsHtml);
+            setIsOfflineMode(source === 'fallback');
+            setBibleError(null);
+            setBibleLoading(false);
+          }
+          safeLocalStorageSet(
+            cacheKeyBible,
+            JSON.stringify({
+              html: cardsHtml,
+              _isFallback: source === 'fallback',
+              _source: source
+            })
+          );
+          return true;
+        };
+
+        // Background upgrade callback when full Azbyka JSON arrives on smartphones (upgrades 3-5 readings -> all 9+!)
+        const handleAzbykaUpgrade = async (fullAzbyka: AzbykaResponse) => {
+          if (cancelled) return;
+          setData(fullAzbyka);
+          setIsOfflineMode(false);
+          setLoading(false);
+          safeLocalStorageSet(cacheKeyDay, JSON.stringify(fullAzbyka));
+
+          const fullRefs = extractRefsFromDayTexts(fullAzbyka.texts);
+          if (fullRefs.length > 0 && (!bestBibleIsComplete || fullRefs.length > bestBibleCardCount)) {
+            try {
+              const fullBollsHtml = await fetchReadingsFromRefs(fullRefs, fullAzbyka.texts?.[0]?.text || '');
+              applyBibleCardsIfBetter(fullBollsHtml, 'azbyka');
+            } catch {
+              // ignore upgrade error if already displaying partial readings
+            }
+          }
+        };
+
+        // Start Day Metadata and Bible Readings IN PARALLEL at millisecond 0
+        const dayPromise: Promise<AzbykaResponse> = isDayLoaded && currentDayData
           ? Promise.resolve(currentDayData)
-          : fetchCalendarDayForDate(dateStr, currentDate).then((json) => {
+          : fetchCalendarDayForDate(dateStr, currentDate, handleAzbykaUpgrade).then((json) => {
               if (!cancelled) {
                 setData(json);
                 setIsOfflineMode(Boolean(json._isFallback));
@@ -883,23 +1009,32 @@ export default function Calendar() {
           ? Promise.resolve()
           : (async () => {
               try {
-                // Candidate 1: Server API /api/bible (started immediately at t = 0ms!)
-                const serverCandidate = fetchServerBibleCards(dateStr, isSelectedToday);
+                // Candidate 1: Express Server API /api/bible (complete Azbyka readings, started immediately!)
+                const serverCandidate = fetchServerBibleCards(dateStr, isSelectedToday)
+                  .then((cards) => {
+                    applyBibleCardsIfBetter(cards, 'azbyka');
+                    return { cards, source: 'azbyka' as const };
+                  });
 
-                // Candidate 2: Direct CORS Bolls Bible single batch POST (started immediately via Day/Pravoslavie/Orthocal refs!)
-                const bollsCandidate = (async (): Promise<string> => {
+                // Candidate 2: Direct CORS Bolls Bible batch POST from day refs
+                const bollsCandidate = (async () => {
                   const [resolvedDay, pravDirect, orthocalDirect] = await Promise.all([
                     dayPromise.catch(() => null),
                     fetchPravoslavieTodayData(currentDate).catch(() => null),
                     fetchOrthocalDayInfo(currentDate).catch(() => null)
                   ]);
-                  const authenticRefs = Array.from(
-                    new Set([
-                      ...extractRefsFromDayTexts(resolvedDay?.texts),
-                      ...(pravDirect?.refs || []),
-                      ...(orthocalDirect?.refs || [])
-                    ])
-                  );
+
+                  const isDayComplete = resolvedDay?._source === 'azbyka';
+                  const authenticRefs = isDayComplete
+                    ? extractRefsFromDayTexts(resolvedDay?.texts)
+                    : Array.from(
+                        new Set([
+                          ...extractRefsFromDayTexts(resolvedDay?.texts),
+                          ...(pravDirect?.refs || []),
+                          ...(orthocalDirect?.refs || [])
+                        ])
+                      );
+
                   if (authenticRefs.length === 0) {
                     throw new Error("No scripture refs in day data");
                   }
@@ -912,42 +1047,30 @@ export default function Calendar() {
                   if (!bollsHtml || bollsHtml.trim().length <= 100) {
                     throw new Error("Empty Bolls response");
                   }
-                  return bollsHtml;
+                  const src = isDayComplete ? ('azbyka' as const) : ('partial' as const);
+                  applyBibleCardsIfBetter(bollsHtml, src);
+                  return { cards: bollsHtml, source: src };
                 })();
 
-                let finalCardsHtml = '';
-                try {
-                  // Race server API and Bolls batch API — whichever finishes first wins immediately!
-                  finalCardsHtml = await Promise.any([serverCandidate, bollsCandidate]);
-                } catch {
-                  // Fallback Candidate 3: Proxy HTML parse
-                  const rawProxyHtml = await fetchWithProxyFallback(`https://azbyka.ru/biblia/days/${dateStr}`);
-                  finalCardsHtml = parseRawBibleHtmlToCards(rawProxyHtml);
-                }
+                // Wait for BOTH serverCandidate and bollsCandidate to settle so a fast partial result NEVER discards full server readings!
+                const results = await Promise.allSettled([serverCandidate, bollsCandidate]);
+                const gotAnyOnline = results.some((r) => r.status === 'fulfilled');
 
-                if (finalCardsHtml && finalCardsHtml.trim().length > 100) {
-                  if (!cancelled) {
-                    setBibleContent(finalCardsHtml);
-                    setIsOfflineMode(false);
-                    setBibleError(null);
+                if (!gotAnyOnline) {
+                  // Fallback Candidate 3: Proxy Azbyka HTML parse directly
+                  const rawProxyHtml = await fetchWithProxyFallback(`https://azbyka.ru/biblia/days/${dateStr}`);
+                  const proxyCards = parseRawBibleHtmlToCards(rawProxyHtml);
+                  if (!applyBibleCardsIfBetter(proxyCards, 'azbyka')) {
+                    const localHtml = getFallbackBibleReadingsHTML(currentDate);
+                    applyBibleCardsIfBetter(localHtml, 'fallback');
                   }
-                  safeLocalStorageSet(cacheKeyBible, JSON.stringify({ html: finalCardsHtml, _isFallback: false }));
-                } else {
-                  const localHtml = getFallbackBibleReadingsHTML(currentDate);
-                  if (!cancelled) {
-                    setBibleContent(localHtml);
-                    setIsOfflineMode(true);
-                  }
-                  safeLocalStorageSet(cacheKeyBible, JSON.stringify({ html: localHtml, _isFallback: true }));
                 }
               } catch (e) {
                 console.warn("All online bible sources failed, engaging local lectionary:", e);
-                const localHtml = getFallbackBibleReadingsHTML(currentDate);
-                if (!cancelled) {
-                  setBibleContent(localHtml);
-                  setIsOfflineMode(true);
+                if (bestBibleCardCount === 0) {
+                  const localHtml = getFallbackBibleReadingsHTML(currentDate);
+                  applyBibleCardsIfBetter(localHtml, 'fallback');
                 }
-                safeLocalStorageSet(cacheKeyBible, JSON.stringify({ html: localHtml, _isFallback: true }));
               } finally {
                 if (!cancelled) {
                   setBibleLoading(false);
@@ -968,8 +1091,8 @@ export default function Calendar() {
               const adjM = String(adjDate.getMonth() + 1).padStart(2, '0');
               const adjD = String(adjDate.getDate()).padStart(2, '0');
               const adjStr = `${adjY}-${adjM}-${adjD}`;
-              const adjKeyDay = `ortho_cal_v7_day_${adjStr}`;
-              const adjKeyBible = `ortho_cal_v7_bible_${adjStr}`;
+              const adjKeyDay = `ortho_cal_v8_day_${adjStr}`;
+              const adjKeyBible = `ortho_cal_v8_bible_${adjStr}`;
 
               const adjDayPromise = !localStorage.getItem(adjKeyDay)
                 ? fetchCalendarDayForDate(adjStr, adjDate)
@@ -982,15 +1105,23 @@ export default function Calendar() {
 
               if (!localStorage.getItem(adjKeyBible)) {
                 fetchServerBibleCards(adjStr, false)
+                  .then((cards) => ({ cards, source: 'azbyka' as const }))
                   .catch(async () => {
                     const dayObj = await adjDayPromise;
                     const refs = extractRefsFromDayTexts(dayObj?.texts);
-                    if (refs.length === 0) return '';
-                    return fetchReadingsFromRefs(refs, dayObj?.texts?.[0]?.text || '');
+                    if (refs.length === 0) return { cards: '', source: 'partial' as const };
+                    const html = await fetchReadingsFromRefs(refs, dayObj?.texts?.[0]?.text || '');
+                    return {
+                      cards: html,
+                      source: dayObj?._source === 'azbyka' ? ('azbyka' as const) : ('partial' as const)
+                    };
                   })
-                  .then(cards => {
+                  .then(({ cards, source }) => {
                     if (cards && cards.length > 100) {
-                      safeLocalStorageSet(adjKeyBible, JSON.stringify({ html: cards, _isFallback: false }));
+                      safeLocalStorageSet(
+                        adjKeyBible,
+                        JSON.stringify({ html: cards, _isFallback: false, _source: source })
+                      );
                     }
                   })
                   .catch(() => {});
@@ -1415,8 +1546,8 @@ export default function Calendar() {
                     const month = String(currentDate.getMonth() + 1).padStart(2, '0');
                     const day = String(currentDate.getDate()).padStart(2, '0');
                     const dStr = `${year}-${month}-${day}`;
-                    localStorage.removeItem(`ortho_cal_v7_day_${dStr}`);
-                    localStorage.removeItem(`ortho_cal_v7_bible_${dStr}`);
+                    localStorage.removeItem(`ortho_cal_v8_day_${dStr}`);
+                    localStorage.removeItem(`ortho_cal_v8_bible_${dStr}`);
                     setReloadTrigger(prev => prev + 1);
                   }}
                   className="whitespace-nowrap inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-izhitsa rounded-lg transition-colors text-xs shadow-xs cursor-pointer active:scale-95"
@@ -1640,8 +1771,8 @@ export default function Calendar() {
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       onClick={() => {
-                        localStorage.removeItem(`ortho_cal_v7_bible_${dateStr}`);
-                        localStorage.removeItem(`ortho_cal_v7_day_${dateStr}`);
+                        localStorage.removeItem(`ortho_cal_v8_bible_${dateStr}`);
+                        localStorage.removeItem(`ortho_cal_v8_day_${dateStr}`);
                         setBibleContent(null);
                         setBibleError(null);
                         setBibleLoading(true);

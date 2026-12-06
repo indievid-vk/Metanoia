@@ -288,14 +288,14 @@ export function extractRefsFromDayTexts(texts?: { text: string; refs?: string[] 
       for (const m of linkMatches) {
         refs.push(decodeURIComponent(m[1]));
       }
-      // 2. Latin abbreviations: e.g. Jn.10:9-16, 1Thes.2:20-3:8
-      const rawMatches = [...t.text.matchAll(/\b([1-3]?[A-Za-z]+)\.(\d+:\d+(?:[–-]\d+(?::\d+)?)?(?:,\s*\d+(?::\d+(?:[–-]\d+)?)?)*)/g)];
+      // 2. Latin abbreviations: e.g. Jn.10:9-16, 1Thes.2:20-3:8, Lk.18:15-17,26-30
+      const rawMatches = [...t.text.matchAll(/\b([1-3]?[A-Za-z]+)\.(\d+:\d+(?:[–-]\d+(?::\d+)?)?(?:,\s*\d+(?::\d+)?(?:[–-]\d+(?::\d+)?)?)*)/g)];
       for (const m of rawMatches) {
         refs.push(`${m[1]}.${m[2].replace(/\s+/g, '')}`);
       }
-      // 3. Russian abbreviations: e.g. 1Сол.2:20-3:8, 1Фес. 2:20–3:8, Ин. 10:9–16
+      // 3. Russian abbreviations: e.g. 1Сол.2:20-3:8, 1Фес. 2:20–3:8, Ин. 10:9–16, Лк.18:15-17,26-30
       const cleanPlain = t.text.replace(/&ndash;/g, "-").replace(/&nbsp;/g, " ").replace(/<[^>]+>/g, " ");
-      const ruMatches = [...cleanPlain.matchAll(/(?:^|[\s(;—–-])([1-4]?\s*[А-ЯЁ][а-яё]+)\.\s*(\d+:\d+(?:\s*[–-]\s*\d+(?::\d+)?)?(?:\s*,\s*\d+(?::\d+(?:\s*[–-]\s*\d+)?)?)*)/g)];
+      const ruMatches = [...cleanPlain.matchAll(/(?:^|[\s(;—–-])([1-4]?\s*[А-ЯЁ][а-яё]+)\.\s*(\d+:\d+(?:\s*[–-]\s*\d+(?::\d+)?)?(?:\s*,\s*\d+(?::\d+)?(?:\s*[–-]\s*\d+(?::\d+)?)?)*)/g)];
       for (const m of ruMatches) {
         const ruBook = m[1].replace(/\s+/g, "");
         const code = RU_ABBR_TO_CODE[ruBook];
@@ -711,14 +711,21 @@ export async function fetchOrthocalDayInfo(dateObj: Date): Promise<OrthocalDayIn
     }
 
     const toneVal = typeof json.tone === "number" ? json.tone : 0;
-    const fastDescVal = String(json.fast_exception_desc || "");
+    const fastLevelVal = typeof json.fast_level === "number" ? json.fast_level : 0;
+    const fastExceptionVal = typeof json.fast_exception === "number" ? json.fast_exception : 0;
+    const fastDescVal = translateOrthocalFastingDesc(
+      String(json.fast_exception_desc || ""),
+      fastExceptionVal,
+      fastLevelVal,
+      String(json.fast_level_desc || "")
+    );
 
     const result: OrthocalDayInfo = {
       refs: Array.from(new Set(refs)),
       summaryHtml: summaryParts.length > 0 ? `<p>${summaryParts.join(" ")}</p>` : "",
       tone: toneVal,
       voice: toneVal,
-      fastLevel: typeof json.fast_level === "number" ? json.fast_level : 0,
+      fastLevel: fastLevelVal,
       fastExceptionDesc: fastDescVal,
       fastingDesc: fastDescVal,
       titles: Array.isArray(json.titles) ? json.titles : []
@@ -729,6 +736,92 @@ export async function fetchOrthocalDayInfo(dateObj: Date): Promise<OrthocalDayIn
   } catch {
     return null;
   }
+}
+
+export function translateOrthocalFastingDesc(
+  rawDesc: string,
+  fastExceptionCode?: number,
+  fastLevelCode?: number,
+  rawLevelDesc?: string
+): string {
+  const normalized = (rawDesc || "").trim().toLowerCase();
+
+  // Handle explicit Orthocal exception strings first
+  if (normalized) {
+    if (normalized === "no overrides" || normalized === "none") return "";
+    if (normalized.includes("fast free") || normalized.includes("no fast")) {
+      return "Сплошная седмица (поста нет).";
+    }
+    if (normalized.includes("dairy") && normalized.includes("egg") && normalized.includes("fish")) {
+      return "Разрешаются молочные продукты, яйца и рыба (мясо не вкушается).";
+    }
+    if (normalized.includes("cheese") || normalized.includes("meat fast")) {
+      return "Сырная седмица: воздержание от мяса, разрешаются молочные продукты, яйца и рыба.";
+    }
+    if (normalized.includes("caviar") && normalized.includes("wine") && normalized.includes("oil")) {
+      return "Разрешается рыбная икра, вино и растительное масло.";
+    }
+    if (normalized.includes("caviar")) {
+      return "Разрешается рыбная икра.";
+    }
+    if (normalized.includes("fish") && normalized.includes("wine") && normalized.includes("oil")) {
+      return "Разрешается рыба, вино и растительное масло.";
+    }
+    if (normalized.includes("fish") && normalized.includes("oil")) {
+      return "Разрешается рыба и растительное масло.";
+    }
+    if (normalized.includes("fish")) {
+      return "Разрешается рыба.";
+    }
+    if (normalized.includes("strict fast") && normalized.includes("wine") && normalized.includes("oil")) {
+      return "Строгий пост (разрешается вино и растительное масло).";
+    }
+    if (normalized.includes("strict fast")) {
+      return "Строгий пост (воздержание от мяса, молочных продуктов, яиц, рыбы и растительного масла).";
+    }
+    if (normalized.includes("wine") && normalized.includes("oil")) {
+      return "Разрешается горячая пища с растительным маслом и вино.";
+    }
+    if (normalized.includes("oil")) {
+      return "Разрешается горячая пища с растительным маслом.";
+    }
+    if (normalized.includes("wine")) {
+      return "Разрешается вино.";
+    }
+  }
+
+  // Fallback to Orthocal numeric exception codes
+  switch (fastExceptionCode) {
+    case 1:
+    case 3:
+    case 5:
+      return "Разрешается горячая пища с растительным маслом и вино.";
+    case 2:
+    case 4:
+      return "Разрешается рыба, вино и растительное масло.";
+    case 6:
+      return "Разрешается рыбная икра, вино и растительное масло.";
+    case 7:
+      return "Сырная седмица: воздержание от мяса, разрешаются молочные продукты, яйца и рыба.";
+    case 8:
+      return "Строгий пост (разрешается вино и растительное масло).";
+    case 9:
+      return "Строгий пост (воздержание от мяса, молочных продуктов, яиц, рыбы и растительного масла).";
+    case 11:
+      return "Сплошная седмица (поста нет).";
+    default:
+      break;
+  }
+
+  // Optional translation of fast_level_desc if no exception text was provided
+  const levelNorm = (rawLevelDesc || "").trim().toLowerCase();
+  if (fastLevelCode === 0 || levelNorm === "no fast") return "";
+
+  // Never allow untranslated English strings to leak into Russian UI
+  if (/[a-z]/i.test(rawDesc) && !/[а-яё]/i.test(rawDesc)) {
+    return "";
+  }
+  return rawDesc.trim();
 }
 
 const RU_MONTHS_GENITIVE = [
@@ -813,16 +906,36 @@ export async function fetchPravoslavieTodayData(targetDateObj: Date): Promise<{
   try {
     const mm = String(targetDateObj.getMonth() + 1).padStart(2, "0");
     const dd = String(targetDateObj.getDate()).padStart(2, "0");
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3200);
-    // ?date=MMDD returns the Russian Orthodox Patriarchate calendar for any Gregorian month/day!
-    const res = await fetch(`https://script.pravoslavie.ru/calendar.php?date=${mm}${dd}`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-    if (!res.ok) return null;
 
-    const rawText = decodeHtmlNumericEntities(await res.text());
+    // Fetch the static cached endpoint first: it returns HTTP 200 directly WITH Access-Control-Allow-Origin: *,
+    // whereas calendar.php returns a 302 redirect without CORS headers (which browsers block on smartphones!).
+    const urlsToTry = [
+      `https://script.pravoslavie.ru/cache/date=${mm}${dd}.ls`,
+      `https://script.pravoslavie.ru/calendar.php?date=${mm}${dd}`
+    ];
+
+    let responseText = "";
+    for (const url of urlsToTry) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        if (res.ok) {
+          const txt = await res.text();
+          if (txt && txt.includes("print_day")) {
+            responseText = txt;
+            break;
+          }
+        }
+      } catch {
+        clearTimeout(timeoutId);
+      }
+    }
+
+    if (!responseText) return null;
+
+    const rawText = decodeHtmlNumericEntities(responseText);
     const extractFnBody = (fnName: string): string => {
       const reg = new RegExp(`function\\s+${fnName}\\s*\\(\\)\\s*\\{\\s*daysd\\.write\\("([\\s\\S]*?)"\\);\\s*\\}`, "i");
       const m = rawText.match(reg);
@@ -875,7 +988,10 @@ export async function fetchPravoslavieTodayData(targetDateObj: Date): Promise<{
       (postBody && !postBody.toLowerCase().includes("поста нет")) ||
       (trapezaBody && !trapezaBody.toLowerCase().includes("поста нет"))
     );
-    const fastingStr = [postBody, trapezaBody].filter(Boolean).join(". ") || (isFasting ? "Постный день" : "Поста нет");
+    const fastingStr = [postBody, trapezaBody]
+      .map((s) => s.replace(/\.+$/, "").trim())
+      .filter(Boolean)
+      .join(". ") + (postBody || trapezaBody ? "." : "") || (isFasting ? "Постный день" : "Поста нет");
     const parsedChten = parsePravoslavieChten(chtenBody);
 
     return {

@@ -63,7 +63,7 @@ export default defineConfig(({mode}) => {
       tailwindcss(), 
       rootAssetsPlugin(),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         injectRegister: false,
         devOptions: {
           enabled: false
@@ -72,6 +72,7 @@ export default defineConfig(({mode}) => {
         manifest: {
           name: 'Помощь кающимся',
           short_name: 'Кающимся',
+          lang: 'ru',
           description: 'Дневник для подготовки к исповеди и духовная литература',
           theme_color: '#C33B3B',
           background_color: '#F2EAD3',
@@ -91,7 +92,7 @@ export default defineConfig(({mode}) => {
         },
         workbox: {
           cleanupOutdatedCaches: true,
-          skipWaiting: false,
+          skipWaiting: true,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 15 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,ttf,woff,woff2,json,webmanifest}'],

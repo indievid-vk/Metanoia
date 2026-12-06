@@ -30,20 +30,36 @@ export default function InstallPrompt() {
 
     // If installed and launched in standalone mode, check for one-time Welcome Popup
     if (standalone) {
-      const welcomeShown = localStorage.getItem('hasSeenWelcome') || localStorage.getItem('installed_welcome_shown');
+      let welcomeShown: string | null = null;
+      try {
+        welcomeShown =
+          localStorage.getItem('hasSeenWelcome') ||
+          localStorage.getItem('installed_welcome_shown') ||
+          sessionStorage.getItem('hasSeenWelcome');
+      } catch {
+        // If iOS blocks storage access, do NOT trap the user in a welcome modal every launch
+        welcomeShown = 'true';
+      }
+
       if (!welcomeShown) {
+        // Mark as seen immediately so a reload or gesture can never re-trigger it on iOS
+        try {
+          localStorage.setItem('hasSeenWelcome', 'true');
+          localStorage.setItem('installed_welcome_shown', 'true');
+          sessionStorage.setItem('hasSeenWelcome', 'true');
+        } catch {
+          // ignore storage errors
+        }
         setShowWelcomeInstalled(true);
         import('canvas-confetti')
           .then(({ default: confetti }) => {
             confetti({
-              particleCount: 80,
+              particleCount: 60,
               spread: 70,
               origin: { y: 0.6 }
             });
           })
-          .catch((e) => {
-            console.warn('Confetti effect error:', e);
-          });
+          .catch(() => {});
       }
       return;
     }
@@ -180,6 +196,16 @@ export default function InstallPrompt() {
 
   if (isStandalone) {
     if (!showWelcomeInstalled) return null;
+    const dismissWelcome = () => {
+      try {
+        localStorage.setItem('hasSeenWelcome', 'true');
+        localStorage.setItem('installed_welcome_shown', 'true');
+        sessionStorage.setItem('hasSeenWelcome', 'true');
+      } catch {
+        // ignore storage errors
+      }
+      setShowWelcomeInstalled(false);
+    };
     return (
       <AnimatePresence>
         <div className="fixed inset-0 z-[200] flex items-center justify-center p-6">
@@ -187,6 +213,7 @@ export default function InstallPrompt() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            onClick={dismissWelcome}
             className="absolute inset-0 bg-black/25 backdrop-blur-sm"
           />
           <motion.div
@@ -196,6 +223,15 @@ export default function InstallPrompt() {
             transition={{ type: "spring", stiffness: 250, damping: 25 }}
             className="relative bg-white/95 backdrop-blur-xl w-full max-w-[360px] rounded-[3rem] p-8 pb-10 shadow-[0_30px_70px_rgba(0,0,0,0.3)] border border-white/40 flex flex-col items-center text-center gap-6"
           >
+            <button
+              type="button"
+              onClick={dismissWelcome}
+              aria-label="Закрыть"
+              className="absolute top-6 right-6 text-[var(--color-ink)]/30 hover:text-[var(--color-cinnabar)] transition-colors p-1 cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+
             <div className="w-20 h-20 rounded-[2rem] bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0 mt-2 shadow-inner">
               <Smartphone size={38} />
             </div>
@@ -210,11 +246,8 @@ export default function InstallPrompt() {
             </div>
 
             <button
-              onClick={() => {
-                localStorage.setItem('hasSeenWelcome', 'true');
-                localStorage.setItem('installed_welcome_shown', 'true');
-                setShowWelcomeInstalled(false);
-              }}
+              type="button"
+              onClick={dismissWelcome}
               className="w-full bg-[var(--color-cinnabar)] text-white px-6 py-4 rounded-2xl font-izhitsa text-lg shadow-lg active:scale-[0.98] transition-all mt-2 cursor-pointer"
             >
               Начать

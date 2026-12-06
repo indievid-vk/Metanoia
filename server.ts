@@ -2,7 +2,7 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
-import { fetchReadingsFromRefs, extractRefsFromDayTexts } from "./src/utils/bollsBible";
+import { fetchReadingsFromRefs, extractRefsFromDayTexts } from "./src/utils/bollsBible.ts";
 
 const calendarCache = new Map<string, { data: any; expiresAt: number }>();
 const bibleCache = new Map<string, { data: string; expiresAt: number }>();
@@ -356,10 +356,6 @@ async function startServer() {
   });
   app.use(express.json({ limit: "100kb" }));
 
-  // Pre-warm today and adjacent dates on startup so initial requests are instant cache hits
-  const todayStr = new Date().toISOString().split("T")[0];
-  setTimeout(() => prewarmAdjacentDates(todayStr), 100);
-
   app.options(["/api/bible", "/api/calendar"], (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
@@ -534,12 +530,12 @@ if ('caches' in window) {
   const hasDist = fs.existsSync(distPath) && fs.existsSync(path.join(distPath, "index.html"));
   if (process.env.NODE_ENV === "production" && hasDist) {
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.use((_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -547,6 +543,9 @@ if ('caches' in window) {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on port ${PORT}`);
+    // Pre-warm today and adjacent dates AFTER server is listening so startup is instant
+    const todayStr = new Date().toISOString().split("T")[0];
+    setTimeout(() => prewarmAdjacentDates(todayStr), 1500);
   });
 }
 
