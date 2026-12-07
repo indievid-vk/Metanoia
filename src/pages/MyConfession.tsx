@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronUp, Trash2, ShieldCheck } from 'lucide-react';
 import { useSinsStore, Passion, Sin } from '../store';
 import { MOCK_SINS, PASSIONS } from '../data/constants';
 import { DecorativeDivider } from '../components/DecorativeDivider';
@@ -137,6 +137,18 @@ export default function MyConfession() {
           </button>
         </div>
       )}
+
+      {/* Quick shortcut to Backup & Restore */}
+      <div className="mt-8 text-center">
+        <button
+          type="button"
+          onClick={() => navigate('/about#backup')}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/50 border border-[var(--color-ink)]/10 text-xs font-sans font-medium text-[var(--color-ink)]/70 hover:text-[var(--color-cinnabar)] hover:border-[var(--color-cinnabar)]/30 transition-colors cursor-pointer"
+        >
+          <ShieldCheck size={15} className="text-[var(--color-cinnabar)]" />
+          <span>Резервная копия записей (сохранить / восстановить)</span>
+        </button>
+      </div>
 
       {/* Confirmation Modal */}
       {isConfirmOpen && (

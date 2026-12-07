@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { toast } from '../hooks/useToast';
 
-const CURRENT_VERSION = '1.2.6';
+const CURRENT_VERSION = '1.2.7';
 
 const safeStorageGet = (storage: Storage, key: string): string | null => {
   try {

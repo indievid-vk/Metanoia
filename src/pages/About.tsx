@@ -1,7 +1,20 @@
-import React from 'react';
-import { Info, Mail, Github, Heart } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
+import { Info, Mail, Heart } from 'lucide-react';
+import DataBackupCard from '../components/DataBackupCard';
 
 export default function About() {
+  const location = useLocation();
+
+  useEffect(() => {
+    if (location.hash === '#backup') {
+      const el = document.getElementById('backup');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+  }, [location.hash]);
+
   return (
     <div className="space-y-6">
       <div className="bg-[var(--color-parchment)] border border-[var(--color-cinnabar)]/20 p-6 rounded-2xl shadow-sm">
@@ -24,6 +37,8 @@ export default function About() {
           </p>
         </div>
       </div>
+
+      <DataBackupCard />
 
       <div className="bg-[var(--color-parchment)] border border-[var(--color-cinnabar)]/10 p-6 rounded-2xl shadow-sm space-y-4">
         <h3 className="font-izhitsa text-xl text-[var(--color-cinnabar)]">Технические особенности приложения - технология PWA</h3>
